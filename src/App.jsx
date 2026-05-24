@@ -1,4 +1,52 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
+import { initializeApp } from "firebase/app";
+import { getFirestore, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from "firebase/firestore";
+import { getMessaging, getToken, onMessage } from "firebase/messaging";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyB5JrJcHqGC--CqCNPGx7UH_qEHlVlZEos",
+  authDomain: "pecuaria-danielfreire.firebaseapp.com",
+  projectId: "pecuaria-danielfreire",
+  storageBucket: "pecuaria-danielfreire.firebasestorage.app",
+  messagingSenderId: "366825833262",
+  appId: "1:366825833262:web:a5e0c5d249d133e1e0b0bf",
+  measurementId: "G-W7GNTG0E76"
+};
+
+const VAPID_KEY = "BNLeS12NFiOoE-jboQbFngkZ6VoZKiicdTctWjT4hml62QBJFdg_jwRYQ_WNhJevbntR9mbvLVgbckqwyYOnPgM";
+
+const firebaseApp = initializeApp(firebaseConfig);
+const db = getFirestore(firebaseApp);
+const messaging = getMessaging(firebaseApp);
+
+async function pedirPermissaoNotificacao() {
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission === "granted") {
+      const token = await getToken(messaging, { vapidKey: VAPID_KEY });
+      console.log("FCM Token:", token);
+      return token;
+    }
+  } catch (err) {
+    console.log("Erro notificação:", err);
+  }
+  return null;
+}
+
+async function enviarNotificacaoFirebase(titulo, corpo) {
+  try {
+    await fetch("https://fcm.googleapis.com/v1/projects/pecuaria-danielfreire/messages:send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: {
+          notification: { title: titulo, body: corpo },
+          topic: "fazenda"
+        }
+      })
+    });
+  } catch(e) {}
+}
 
 const WHATSAPP_GUSTAVO = "5564996166097";
 
@@ -78,13 +126,80 @@ function Campo({ label, value, onChange, type = "text", opcoes }) {
 
 export default function PecuariaDF() {
   const [aba, setAba] = useState("pecuaria");
-  const [animais, setAnimais] = useState(animaisIniciais);
-  const [tarefas, setTarefas] = useState(tarefasIniciais);
+  const [animais, setAnimais] = useState([]);
+  const [tarefas, setTarefas] = useState([]);
   const [filtro, setFiltro] = useState("Todos");
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState({});
   const [tfForm, setTfForm] = useState({ titulo: "", responsavel: "Gustavo", prioridade: "Alta", data: "", obs: "" });
   const [toast, setToast] = useState(null);
+  const [notifPermissao, setNotifPermissao] = useState("default");
+
+  // Firestore real-time listeners
+  useEffect(() => {
+    const unsubAnimais = onSnapshot(collection(db, "animais"), (snap) => {
+      if (snap.empty) {
+        // Initialize with default data
+        animaisIniciais.forEach(a => setDoc(doc(db, "animais", String(a.id)), a));
+      } else {
+        setAnimais(snap.docs.map(d => ({ ...d.data(), firestoreId: d.id })));
+      }
+    });
+    const unsubTarefas = onSnapshot(collection(db, "tarefas"), (snap) => {
+      if (snap.empty) {
+        tarefasIniciais.forEach(t => setDoc(doc(db, "tarefas", String(t.id)), t));
+      } else {
+        setTarefas(snap.docs.map(d => ({ ...d.data(), firestoreId: d.id })));
+      }
+    });
+    return () => { unsubAnimais(); unsubTarefas(); };
+  }, []);
+
+  useEffect(() => {
+    if ("Notification" in window) {
+      setNotifPermissao(Notification.permission);
+    }
+    onMessage(messaging, (payload) => {
+      showToast(`🔔 ${payload.notification?.title}: ${payload.notification?.body}`);
+    });
+  }, []);
+
+  async function pedirPermissaoNotificacao() {
+    try {
+      const permission = await Notification.requestPermission();
+      setNotifPermissao(permission);
+      if (permission === "granted") {
+        const token = await getToken(messaging, { vapidKey: VAPID_KEY });
+        console.log("FCM Token:", token);
+        showToast("✅ Notificações ativadas!");
+      } else {
+        showToast("❌ Permissão negada para notificações");
+      }
+    } catch (err) {
+      showToast("❌ Erro ao ativar notificações");
+    }
+  }
+  const [notifAtiva, setNotifAtiva] = useState(false);
+
+  useEffect(() => {
+    if ("Notification" in window && Notification.permission === "granted") {
+      setNotifAtiva(true);
+    }
+    onMessage(messaging, (payload) => {
+      showToast("🔔 " + payload.notification.title);
+    });
+  }, []);
+
+  async function ativarNotificacoes() {
+    const token = await pedirPermissaoNotificacao();
+    if (token) {
+      setNotifAtiva(true);
+      showToast("🔔 Notificações ativadas!");
+      localStorage.setItem("fcmToken", token);
+    } else {
+      showToast("❌ Permissão negada");
+    }
+  }
   const [gravando, setGravando] = useState(false);
   const [confirmarEnvio, setConfirmarEnvio] = useState(null); // tarefa a confirmar antes de enviar
   const [transcricao, setTranscricao] = useState("");
@@ -118,29 +233,114 @@ export default function PecuariaDF() {
 
   function showToast(msg) { setToast(msg); setTimeout(() => setToast(null), 2800); }
 
+  // Firestore real-time listeners
+  useEffect(() => {
+    const unsubAnimais = onSnapshot(collection(db, "animais"), (snap) => {
+      if (snap.empty) {
+        // Initialize with default data
+        animaisIniciais.forEach(a => setDoc(doc(db, "animais", String(a.id)), a));
+      } else {
+        setAnimais(snap.docs.map(d => ({ ...d.data(), firestoreId: d.id })));
+      }
+    });
+    const unsubTarefas = onSnapshot(collection(db, "tarefas"), (snap) => {
+      if (snap.empty) {
+        tarefasIniciais.forEach(t => setDoc(doc(db, "tarefas", String(t.id)), t));
+      } else {
+        setTarefas(snap.docs.map(d => ({ ...d.data(), firestoreId: d.id })));
+      }
+    });
+    return () => { unsubAnimais(); unsubTarefas(); };
+  }, []);
+
+  useEffect(() => {
+    if ("Notification" in window) {
+      Notification.requestPermission().then(permission => {
+        if (permission === "granted") {
+          getToken(messaging, { vapidKey: VAPID_KEY })
+            .then(token => {
+              if (token) {
+                localStorage.setItem("fcm_token", token);
+                console.log("FCM Token:", token);
+              }
+            })
+            .catch(err => console.log("Erro FCM:", err));
+        }
+      });
+    }
+    onMessage(messaging, (payload) => {
+      showToast(`🔔 ${payload.notification?.title}: ${payload.notification?.body}`);
+    });
+  }, []);
+
+  // Firestore real-time listeners
+  useEffect(() => {
+    const unsubAnimais = onSnapshot(collection(db, "animais"), (snap) => {
+      if (snap.empty) {
+        // Initialize with default data
+        animaisIniciais.forEach(a => setDoc(doc(db, "animais", String(a.id)), a));
+      } else {
+        setAnimais(snap.docs.map(d => ({ ...d.data(), firestoreId: d.id })));
+      }
+    });
+    const unsubTarefas = onSnapshot(collection(db, "tarefas"), (snap) => {
+      if (snap.empty) {
+        tarefasIniciais.forEach(t => setDoc(doc(db, "tarefas", String(t.id)), t));
+      } else {
+        setTarefas(snap.docs.map(d => ({ ...d.data(), firestoreId: d.id })));
+      }
+    });
+    return () => { unsubAnimais(); unsubTarefas(); };
+  }, []);
+
+  useEffect(() => {
+    if ("Notification" in window) {
+      Notification.requestPermission().then(permission => {
+        if (permission === "granted") {
+          getToken(messaging, { vapidKey: VAPID_KEY })
+            .then(token => {
+              if (token) console.log("FCM Token:", token);
+            })
+            .catch(err => console.log("Erro token:", err));
+        }
+      });
+      onMessage(messaging, payload => {
+        showToast(`🔔 ${payload.notification?.title}: ${payload.notification?.body}`);
+      });
+    }
+  }, []);
+
   function setF(key, val) { setForm(f => ({ ...f, [key]: val })); }
   function setT(key, val) { setTfForm(f => ({ ...f, [key]: val })); }
 
   function abrirEditar(a) { setForm({ ...a }); setModal("animal"); }
   function abrirNovo() { setForm({ brinco: "", registro: "", raca: "Girolanda", dg: "Vazia", idadeGest: "", obs: "", bezerro: "", dataDG: "" }); setModal("novoAnimal"); }
 
-  function salvarAnimal() {
-    if (modal === "animal") setAnimais(prev => prev.map(a => a.id === form.id ? { ...form } : a));
-    else setAnimais(prev => [...prev, { ...form, id: Date.now() }]);
-    setModal(null);
-    showToast("✅ Animal salvo!");
+  async function salvarAnimal() {
+    try {
+      if (modal === "animal" && form.firestoreId) {
+        await updateDoc(doc(db, "animais", form.firestoreId), { ...form });
+      } else {
+        const newId = Date.now();
+        await setDoc(doc(db, "animais", String(newId)), { ...form, id: newId });
+      }
+      setModal(null);
+      showToast("✅ Animal salvo!");
+    } catch (e) { showToast("❌ Erro ao salvar"); }
   }
 
-  function registrarParto() {
-    const atualizado = {
-      ...form,
-      dg: "Com Bezerro",
-      idadeGest: null,
-      obs: `Parto: ${form.dataParto || "sem data"} | ${form.sexoBezerro || ""} Brinco:${form.brincoBezerro || "-"} ${form.pesoBezerro ? form.pesoBezerro + "kg" : ""} ${form.idadeBezerro ? form.idadeBezerro + " meses" : ""}`.trim(),
-    };
-    setAnimais(prev => prev.map(a => a.id === form.id ? atualizado : a));
-    setModal(null);
-    showToast("🐮 Parto registrado!");
+  async function registrarParto() {
+    try {
+      const atualizado = {
+        ...form,
+        dg: "Com Bezerro",
+        idadeGest: null,
+        obs: `Parto: ${form.dataParto || "sem data"} | ${form.sexoBezerro || ""} Brinco:${form.brincoBezerro || "-"} ${form.pesoBezerro ? form.pesoBezerro + "kg" : ""} ${form.idadeBezerro ? form.idadeBezerro + " meses" : ""}`.trim(),
+      };
+      if (form.firestoreId) await updateDoc(doc(db, "animais", form.firestoreId), atualizado);
+      setModal(null);
+      showToast("🐮 Parto registrado!");
+    } catch (e) { showToast("❌ Erro ao registrar parto"); }
   }
 
   function criarTarefaRapida() {
@@ -148,22 +348,35 @@ export default function PecuariaDF() {
     setModal("tarefa");
   }
 
-  function salvarTarefa(enviar = false) {
+  async function salvarTarefa(enviar = false) {
     if (!tfForm.titulo.trim()) return;
-    const nova = { ...tfForm, id: Date.now(), status: "Pendente" };
-    setTarefas(prev => [...prev, nova]);
-    setTfForm({ titulo: "", responsavel: "Gustavo", prioridade: "Alta", data: "", obs: "" });
-    if (enviar) {
-      setConfirmarEnvio(nova);
-      setModal("confirmar");
-    } else {
-      setModal(null);
-      showToast("✅ Tarefa criada!");
-    }
+    try {
+      const nova = { ...tfForm, id: Date.now(), status: "Pendente" };
+      await setDoc(doc(db, "tarefas", String(nova.id)), nova);
+      setTfForm({ titulo: "", responsavel: "Gustavo", prioridade: "Alta", data: "", obs: "" });
+      if (enviar) {
+        setConfirmarEnvio(nova);
+        setModal("confirmar");
+      } else {
+        setModal(null);
+        showToast("✅ Tarefa criada!");
+      }
+    } catch (e) { showToast("❌ Erro ao criar tarefa"); }
   }
 
-  function toggleTarefa(id) { setTarefas(prev => prev.map(t => t.id === id ? { ...t, status: t.status === "Feito" ? "Pendente" : "Feito" } : t)); }
-  function deletarTarefa(id) { setTarefas(prev => prev.filter(t => t.id !== id)); showToast("🗑️ Removida"); }
+  async function toggleTarefa(id) {
+    const t = tarefas.find(x => x.id === id);
+    if (t && t.firestoreId) {
+      await updateDoc(doc(db, "tarefas", t.firestoreId), { status: t.status === "Feito" ? "Pendente" : "Feito" });
+    }
+  }
+  async function deletarTarefa(id) {
+    const t = tarefas.find(x => x.id === id);
+    if (t && t.firestoreId) {
+      await deleteDoc(doc(db, "tarefas", t.firestoreId));
+      showToast("🗑️ Removida");
+    }
+  }
 
   const animaisFiltrados = animais.filter(a => filtro === "Todos" || a.dg === filtro);
   const pendentes = tarefas.filter(t => t.status === "Pendente").length;
@@ -328,7 +541,14 @@ export default function PecuariaDF() {
       <div style={{ background: C.verde, padding: "20px 20px 16px" }}>
         <div style={{ fontSize: 10, letterSpacing: 3, textTransform: "uppercase", color: "rgba(255,255,255,0.6)" }}>Fazenda · Gestão Rural</div>
         <div style={{ fontSize: 26, fontWeight: 700, color: "#fff", marginTop: 2 }}>Daniel Freire</div>
-        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.7)", marginTop: 2 }}>Pecuária & Demandas</div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ fontSize: 13, color: "rgba(255,255,255,0.7)", marginTop: 2 }}>Pecuária & Demandas</div>
+          <button onClick={ativarNotificacoes} title={notifAtiva ? "Notificações ativas" : "Ativar notificações"} style={{
+            background: notifAtiva ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.1)",
+            border: "1px solid rgba(255,255,255,0.3)", borderRadius: 10,
+            color: "#fff", padding: "6px 10px", cursor: "pointer", fontSize: 16,
+          }}>{notifAtiva ? "🔔" : "🔕"}</button>
+        </div>
       </div>
 
       {/* ABAS */}
